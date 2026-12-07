@@ -3,13 +3,15 @@ package token
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strings"
 	"time"
-
-	"github.com/golang-jwt/jwt/v4"
 )
 
 type opt func(*GetTokenOptions)
@@ -74,10 +76,39 @@ func Exchange(ctx context.Context, account string, region string, opts ...opt) (
 		return nil, time.Time{}, fmt.Errorf("iam token exchange got response %d %s", resp.StatusCode, string(body))
 	}
 
-	var claims jwt.RegisteredClaims
-	if _, _, err := new(jwt.Parser).ParseUnverified(string(body), &claims); err != nil {
+	expiry, err := Expiry(string(body))
+	if err != nil {
 		return nil, time.Time{}, err
 	}
 
-	return body, claims.ExpiresAt.Time, nil
+	return body, expiry, nil
+}
+
+// Expiry reads the exp claim of a token. It does not verify the token: that
+// is the job of the service that receives it. It decodes the payload itself
+// and ignores the header, so it does not depend on the algorithm that signed
+// the token. A JWT library refuses a token whose algorithm it does not
+// implement, even when it is told not to verify the signature.
+func Expiry(token string) (time.Time, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, fmt.Errorf("token: malformed jwt, expected 3 parts got %d", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, fmt.Errorf("token: malformed jwt payload: %v", err)
+	}
+	var claims struct {
+		// Exp is a NumericDate (RFC 7519): seconds since the epoch, which
+		// can have a fraction.
+		Exp *float64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return time.Time{}, fmt.Errorf("token: malformed jwt claims: %v", err)
+	}
+	if claims.Exp == nil {
+		return time.Time{}, errors.New("token: jwt has no exp claim")
+	}
+	sec, frac := math.Modf(*claims.Exp)
+	return time.Unix(int64(sec), int64(frac*float64(time.Second))), nil
 }
