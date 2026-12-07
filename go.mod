@@ -4,7 +4,6 @@ go 1.21
 
 require (
 	github.com/aws/aws-sdk-go v1.48.15
-	github.com/golang-jwt/jwt/v4 v4.5.0
 	github.com/stretchr/testify v1.8.4
 )
 
